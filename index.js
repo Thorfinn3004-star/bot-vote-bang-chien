@@ -263,10 +263,12 @@ function buildPollComponents(disabled = false, guild = null) {
     .addOptions(
       OPTIONS.map((opt) => {
         const icon = resolveOptionEmoji(guild, opt);
+        const isSnowflakeId = typeof icon.id === 'string' && /^\d{17,20}$/.test(icon.id);
+
         return {
           label: opt.label,
           value: opt.key,
-          emoji: icon.id,
+          emoji: isSnowflakeId ? { id: icon.id } : { name: icon.id },
         };
       })
     );
@@ -282,6 +284,7 @@ function buildPollComponents(disabled = false, guild = null) {
     new ActionRowBuilder().addComponents(clearBtn),
   ];
 }
+
 
 function scheduleClose(poll) {
   if (poll.timer) clearTimeout(poll.timer);
