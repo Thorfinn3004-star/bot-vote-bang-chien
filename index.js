@@ -1,0 +1,506 @@
+require('dotenv').config();
+const {
+  Client,
+  GatewayIntentBits,
+  Partials,
+  EmbedBuilder,
+  ActionRowBuilder,
+  StringSelectMenuBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  PermissionsBitField,
+  Events,
+} = require('discord.js');
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.DirectMessages,
+  ],
+  partials: [Partials.Channel],
+});
+
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+const OPTIONS = [
+  { key: 'toai_mong', label: 'Toái Mộng', emoji: '🗡️' },
+  { key: 'thiet_y', label: 'Thiết Y', emoji: '🛡️' },
+  { key: 'huyet_ha', label: 'Huyết Hà', emoji: '🔥' },
+  { key: 'than_tuong', label: 'Thần Tương', emoji: '🏹' },
+  { key: 'to_van', label: 'Tố Vấn', emoji: '🎶' },
+  { key: 'cuu_linh', label: 'Cửu Linh', emoji: '🪻' },
+  { key: 'long_ngam', label: 'Long Ngâm', emoji: '🐉' },
+  { key: 'huyen_co', label: 'Huyền Cơ', emoji: '⚙️' },
+  { key: 'khong_tham_gia', label: 'Không tham gia', emoji: '🚫' },
+];
+
+const MINUTES_CHOICES = ['00', '15', '30', '45'];
+
+const polls = new Map();
+const timePickers = new Map();
+
+function isAdmin(member) {
+  if (!member) return false;
+  return (
+    member.permissions.has(PermissionsBitField.Flags.Administrator) ||
+    member.permissions.has(PermissionsBitField.Flags.ManageGuild)
+  );
+}
+
+function createEmptyBuckets() {
+  const buckets = {};
+  for (const opt of OPTIONS) {
+    buckets[opt.key] = new Set();
+  }
+  return buckets;
+}
+
+function getDateChoices() {
+  const nowVn = new Date(Date.now() + VN_OFFSET_MS);
+  const dayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+  const list = [];
+
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(nowVn.getTime() + i * 24 * 60 * 60 * 1000);
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const dow = dayNames[d.getUTCDay()];
+
+    let tag = '';
+    if (i === 0) tag = ' (Hôm nay)';
+    else if (i === 1) tag = ' (Ngày mai)';
+
+    list.push({
+      value: `${yyyy}-${mm}-${dd}`,
+      label: `${dd}/${mm}/${yyyy} - ${dow}${tag}`,
+    });
+  }
+
+  return list;
+}
+
+function vnDateTimeToTimestamp(dateStr, hourStr, minuteStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const h = Number(hourStr);
+  const min = Number(minuteStr);
+  return Date.UTC(y, m - 1, d, h, min, 0, 0) - VN_OFFSET_MS;
+}
+
+function timestampToVnParts(ts) {
+  const vnDate = new Date(ts + VN_OFFSET_MS);
+  const yyyy = vnDate.getUTCFullYear();
+  const mm = String(vnDate.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(vnDate.getUTCDate()).padStart(2, '0');
+  const hh = String(vnDate.getUTCHours()).padStart(2, '0');
+
+  const rawMin = vnDate.getUTCMinutes();
+  const nearestMin = MINUTES_CHOICES.reduce((prev, curr) =>
+    Math.abs(Number(curr) - rawMin) < Math.abs(Number(prev) - rawMin) ? curr : prev
+  );
+
+  return {
+    dateStr: `${yyyy}-${mm}-${dd}`,
+    hourStr: hh,
+    minuteStr: nearestMin,
+  };
+}
+
+function buildPickerEmbed(session) {
+  const targetTs = vnDateTimeToTimestamp(session.dateStr, session.hourStr, session.minuteStr);
+  const endUnix = Math.floor(targetTs / 1000);
+  const modeLabel = session.mode === 'create' ? 'TẠO BẢNG VOTE MỚI' : 'SỬA THỜI GIAN KẾT THÚC';
+  const extraInfo =
+    session.mode === 'edit' ? `\nID bảng vote: \`${session.targetPollId}\`` : '';
+
+  return new EmbedBuilder()
+    .setColor(0x3498db)
+    .setTitle(`📅 ${modeLabel}`)
+    .setDescription(
+      `Tiêu đề: **${session.title}**${extraInfo}\n` +
+      `Chọn **Ngày**, **Giờ**, **Phút** ở các menu bên dưới rồi bấm **Xác nhận**.\n\n` +
+      `🕒 Thời gian kết thúc dự kiến: **<t:${endUnix}:f>** (<t:${endUnix}:R>)`
+    );
+}
+
+function buildPickerComponents(session) {
+  const dateChoices = getDateChoices();
+  const hasDate = dateChoices.some((item) => item.value === session.dateStr);
+  const finalDateChoices = hasDate
+    ? dateChoices
+    : [{ value: session.dateStr, label: `${session.dateStr} (Đã chọn)` }, ...dateChoices.slice(0, 24)];
+
+  const dateMenu = new StringSelectMenuBuilder()
+    .setCustomId('picker_date')
+    .setPlaceholder('📅 Chọn ngày kết thúc...')
+    .addOptions(
+      finalDateChoices.map((d) => ({
+        label: d.label,
+        value: d.value,
+        default: d.value === session.dateStr,
+      }))
+    );
+
+  const hourOptions = Array.from({ length: 24 }, (_, idx) => {
+    const h = String(idx).padStart(2, '0');
+    return {
+      label: `${h} giờ`,
+      value: h,
+      default: h === session.hourStr,
+    };
+  });
+
+  const hourMenu = new StringSelectMenuBuilder()
+    .setCustomId('picker_hour')
+    .setPlaceholder('🕒 Chọn giờ...')
+    .addOptions(hourOptions);
+
+  const minuteMenu = new StringSelectMenuBuilder()
+    .setCustomId('picker_minute')
+    .setPlaceholder('⏱️ Chọn phút...')
+    .addOptions(
+      MINUTES_CHOICES.map((m) => ({
+        label: `${m} phút`,
+        value: m,
+        default: m === session.minuteStr,
+      }))
+    );
+
+  const confirmBtn = new ButtonBuilder()
+    .setCustomId('picker_confirm')
+    .setLabel('Xác nhận')
+    .setStyle(ButtonStyle.Success)
+    .setEmoji('✅');
+
+  const cancelBtn = new ButtonBuilder()
+    .setCustomId('picker_cancel')
+    .setLabel('Hủy')
+    .setStyle(ButtonStyle.Secondary)
+    .setEmoji('❎');
+
+  return [
+    new ActionRowBuilder().addComponents(dateMenu),
+    new ActionRowBuilder().addComponents(hourMenu),
+    new ActionRowBuilder().addComponents(minuteMenu),
+    new ActionRowBuilder().addComponents(confirmBtn, cancelBtn),
+  ];
+}
+
+function buildPollEmbed(poll) {
+  const endUnix = Math.floor(poll.endsAt / 1000);
+  const statusText = poll.closed
+    ? '🔒 **Đã chốt sổ vote!**'
+    : `⏰ Hết hạn: <t:${endUnix}:R> (<t:${endUnix}:f>)`;
+
+  const fields = OPTIONS.map((opt) => {
+    const users = poll.buckets[opt.key];
+    const listText =
+      users && users.size > 0
+        ? [...users].map((id) => `<@${id}>`).join(', ')
+        : '*Chưa có*';
+
+    return {
+      name: `${opt.emoji} ${opt.label} (${users ? users.size : 0})`,
+      value: listText,
+      inline: true,
+    };
+  });
+
+  return new EmbedBuilder()
+    .setColor(poll.closed ? 0x7f8c8d : 0xe74c3c)
+    .setTitle(`⚔️ BANG CHIẾN: ${poll.title}`)
+    .setDescription(
+      `${statusText}\n*ID bảng vote: \`${poll.messageId}\`*\nChọn môn phái của bạn trong menu bên dưới.`
+    )
+    .addFields(fields)
+    .setTimestamp();
+}
+
+function buildPollComponents(disabled = false) {
+  const selectMenu = new StringSelectMenuBuilder()
+    .setCustomId('select_class')
+    .setPlaceholder(disabled ? 'Bảng vote đã đóng' : '⚔️ Chọn môn phái tham gia bang chiến...')
+    .setDisabled(disabled)
+    .addOptions(
+      OPTIONS.map((opt) => ({
+        label: opt.label,
+        value: opt.key,
+        emoji: opt.emoji,
+      }))
+    );
+
+  const clearBtn = new ButtonBuilder()
+    .setCustomId('clear_vote')
+    .setLabel('Hủy phiếu của tôi')
+    .setStyle(ButtonStyle.Secondary)
+    .setDisabled(disabled);
+
+  return [
+    new ActionRowBuilder().addComponents(selectMenu),
+    new ActionRowBuilder().addComponents(clearBtn),
+  ];
+}
+
+function scheduleClose(poll) {
+  if (poll.timer) clearTimeout(poll.timer);
+
+  const remainingMs = poll.endsAt - Date.now();
+  if (remainingMs <= 0) {
+    closePoll(poll);
+    return;
+  }
+
+  poll.timer = setTimeout(() => {
+    closePoll(poll);
+  }, remainingMs);
+}
+
+async function closePoll(poll) {
+  if (poll.closed) return;
+  poll.closed = true;
+  if (poll.timer) clearTimeout(poll.timer);
+
+  try {
+    const channel = await client.channels.fetch(poll.channelId);
+    const msg = await channel.messages.fetch(poll.messageId);
+    await msg.edit({
+      embeds: [buildPollEmbed(poll)],
+      components: buildPollComponents(true),
+    });
+  } catch (err) {
+    console.error('Lỗi khi chốt vote:', err);
+  }
+}
+
+client.once(Events.ClientReady, () => {
+  console.log(`Bot đã sẵn sàng: ${client.user.tag}`);
+});
+
+client.on(Events.MessageCreate, async (message) => {
+  if (message.author.bot || !message.guild) return;
+
+  // 1. Tạo vote: mở bảng chọn thời gian ngay tại kênh
+  if (message.content.startsWith('!taovote')) {
+    if (!isAdmin(message.member)) {
+      return message.reply('❌ Chỉ Admin mới có quyền tạo bảng vote.');
+    }
+
+    const title = message.content.slice(8).trim() || 'Bang Chiến';
+    const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
+
+    const session = {
+      mode: 'create',
+      ownerId: message.author.id,
+      channelId: message.channel.id,
+      title,
+      targetPollId: null,
+      dateStr: defaultParts.dateStr,
+      hourStr: defaultParts.hourStr,
+      minuteStr: defaultParts.minuteStr,
+    };
+
+    const pickerMsg = await message.channel.send({
+      embeds: [buildPickerEmbed(session)],
+      components: buildPickerComponents(session),
+    });
+
+    timePickers.set(pickerMsg.id, session);
+    return;
+  }
+
+  // 2. Sửa giờ: gửi bảng chọn thời gian qua tin nhắn riêng (DM) cho Admin
+  if (message.content.startsWith('!suagio')) {
+    if (!isAdmin(message.member)) {
+      return message.reply('❌ Chỉ Admin mới có quyền sửa thời gian vote.');
+    }
+
+    let targetId = message.content.slice(7).trim().split(/\s+/)[0];
+    if (!targetId && message.reference?.messageId) {
+      targetId = message.reference.messageId;
+    }
+
+    const poll = polls.get(targetId);
+    if (!poll) {
+      return message.reply('⚠️ Hãy gõ `!suagio <ID_bảng_vote>` hoặc reply vào bảng vote rồi gõ `!suagio`.');
+    }
+    if (poll.closed) {
+      return message.reply('⚠️ Bảng vote này đã chốt sổ rồi.');
+    }
+
+    const currentParts = timestampToVnParts(poll.endsAt);
+
+    const session = {
+      mode: 'edit',
+      ownerId: message.author.id,
+      channelId: poll.channelId,
+      title: poll.title,
+      targetPollId: poll.messageId,
+      dateStr: currentParts.dateStr,
+      hourStr: currentParts.hourStr,
+      minuteStr: currentParts.minuteStr,
+    };
+
+    try {
+      const dmMsg = await message.author.send({
+        content: `📩 Bạn đang chỉnh thời gian cho bảng vote **${poll.title}** trên server **${message.guild.name}**:`,
+        embeds: [buildPickerEmbed(session)],
+        components: buildPickerComponents(session),
+      });
+
+      timePickers.set(dmMsg.id, session);
+      await message.delete().catch(() => {});
+
+      const notice = await message.channel.send(
+        `📩 <@${message.author.id}> đã gửi bảng chọn thời gian qua tin nhắn riêng (DM).`
+      );
+      setTimeout(() => notice.delete().catch(() => {}), 5000);
+    } catch (err) {
+      return message.reply(
+        '⚠️ Không thể gửi tin nhắn riêng (DM) cho bạn. Hãy bật **Direct Messages** trong cài đặt riêng tư của Discord.'
+      );
+    }
+  }
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (timePickers.has(interaction.message.id)) {
+    const session = timePickers.get(interaction.message.id);
+
+    if (interaction.user.id !== session.ownerId) {
+      return interaction.reply({
+        content: '❌ Chỉ người mở bảng chọn thời gian này mới được thao tác.',
+        ephemeral: true,
+      });
+    }
+
+    if (interaction.isStringSelectMenu()) {
+      const selected = interaction.values[0];
+      if (interaction.customId === 'picker_date') session.dateStr = selected;
+      if (interaction.customId === 'picker_hour') session.hourStr = selected;
+      if (interaction.customId === 'picker_minute') session.minuteStr = selected;
+
+      await interaction.update({
+        embeds: [buildPickerEmbed(session)],
+        components: buildPickerComponents(session),
+      });
+      return;
+    }
+
+    if (interaction.isButton()) {
+      if (interaction.customId === 'picker_cancel') {
+        timePickers.delete(interaction.message.id);
+        await interaction.update({
+          content: '❎ Đã hủy thao tác chọn thời gian.',
+          embeds: [],
+          components: [],
+        });
+        return;
+      }
+
+      if (interaction.customId === 'picker_confirm') {
+        const chosenTs = vnDateTimeToTimestamp(session.dateStr, session.hourStr, session.minuteStr);
+
+        if (chosenTs <= Date.now()) {
+          return interaction.reply({
+            content: '⚠️ Thời gian kết thúc phải nằm ở tương lai. Hãy chọn lại Ngày/Giờ/Phút.',
+            ephemeral: true,
+          });
+        }
+
+        timePickers.delete(interaction.message.id);
+
+        if (session.mode === 'create') {
+          const poll = {
+            messageId: '',
+            channelId: session.channelId,
+            title: session.title,
+            endsAt: chosenTs,
+            closed: false,
+            timer: null,
+            buckets: createEmptyBuckets(),
+          };
+
+          const tempEmbed = new EmbedBuilder()
+            .setColor(0xe74c3c)
+            .setTitle(`⚔️ BANG CHIẾN: ${poll.title}`)
+            .setDescription('Đang tạo bảng vote...');
+
+          await interaction.update({
+            content: '✅ Đã tạo bảng vote bên dưới.',
+            embeds: [],
+            components: [],
+          });
+
+          const sentPollMsg = await interaction.channel.send({
+            embeds: [tempEmbed],
+            components: buildPollComponents(false),
+          });
+
+          poll.messageId = sentPollMsg.id;
+          polls.set(sentPollMsg.id, poll);
+
+          await sentPollMsg.edit({ embeds: [buildPollEmbed(poll)] });
+          scheduleClose(poll);
+          return;
+        }
+
+        if (session.mode === 'edit') {
+          const poll = polls.get(session.targetPollId);
+          if (!poll || poll.closed) {
+            return interaction.update({
+              content: '⚠️ Bảng vote không còn tồn tại hoặc đã chốt sổ.',
+              embeds: [],
+              components: [],
+            });
+          }
+
+          poll.endsAt = chosenTs;
+          scheduleClose(poll);
+
+          const targetChannel = await client.channels.fetch(poll.channelId);
+          const pollMsg = await targetChannel.messages.fetch(poll.messageId);
+          await pollMsg.edit({ embeds: [buildPollEmbed(poll)] });
+
+          const endUnix = Math.floor(chosenTs / 1000);
+          await interaction.update({
+            content: `✅ Đã cập nhật thời gian kết thúc cho **${poll.title}** thành **<t:${endUnix}:f>** (<t:${endUnix}:R>).`,
+            embeds: [],
+            components: [],
+          });
+        }
+      }
+    }
+    return;
+  }
+
+  if (polls.has(interaction.message.id)) {
+    const poll = polls.get(interaction.message.id);
+
+    if (poll.closed || Date.now() >= poll.endsAt) {
+      return interaction.reply({
+        content: 'Bảng vote này đã hết hạn hoặc đã chốt sổ.',
+        ephemeral: true,
+      });
+    }
+
+    const userId = interaction.user.id;
+    for (const opt of OPTIONS) {
+      poll.buckets[opt.key].delete(userId);
+    }
+
+    if (interaction.isStringSelectMenu() && interaction.customId === 'select_class') {
+      const chosenKey = interaction.values[0];
+      if (poll.buckets[chosenKey]) {
+        poll.buckets[chosenKey].add(userId);
+      }
+    }
+
+    await interaction.update({
+      embeds: [buildPollEmbed(poll)],
+    });
+  }
+});
+
+client.login(process.env.DISCORD_TOKEN);
