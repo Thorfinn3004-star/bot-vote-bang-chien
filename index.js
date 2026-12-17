@@ -87,7 +87,7 @@ const OPTIONS = [
   { key: 'khong_tham_gia', label: 'Không tham gia', emoji: '🚫' },
 ];
 
-const MINUTES_CHOICES = ['00', '15', '30', '45'];
+const MINUTES_CHOICES = ['00','05','10','15','20','25','30','35','40', '45', '50', '55'];
 
 const polls = new Map();
 const timePickers = new Map();
