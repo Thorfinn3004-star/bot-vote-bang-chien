@@ -9,6 +9,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
   PermissionsBitField,
+  MessageFlags,
   Events,
 } = require('discord.js');
 
@@ -285,7 +286,6 @@ function buildPollComponents(disabled = false, guild = null) {
   ];
 }
 
-
 function scheduleClose(poll) {
   if (poll.timer) clearTimeout(poll.timer);
 
@@ -324,12 +324,6 @@ client.once(Events.ClientReady, () => {
 
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;
-
-  if (message.content === '!testemoji') {
-    const EMOJI_CONFIG = require('./emojis');
-    const testItem = EMOJI_CONFIG.toai_mong;
-    return message.channel.send(`Test: <:1toaimong:${testItem.id}> | ID: ${testItem.id}`);
-  }
 
   // 1. Tạo vote: mở bảng chọn thời gian ngay tại kênh
   if (message.content.startsWith('!taovote')) {
@@ -421,7 +415,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.user.id !== session.ownerId) {
       return interaction.reply({
         content: '❌ Chỉ người mở bảng chọn thời gian này mới được thao tác.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -455,7 +449,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         if (chosenTs <= Date.now()) {
           return interaction.reply({
             content: '⚠️ Thời gian kết thúc phải nằm ở tương lai. Hãy chọn lại Ngày/Giờ/Phút.',
-            ephemeral: true,
+            flags: MessageFlags.Ephemeral,
           });
         }
 
@@ -532,25 +526,36 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (poll.closed || Date.now() >= poll.endsAt) {
       return interaction.reply({
         content: 'Bảng vote này đã hết hạn hoặc đã chốt sổ.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     const userId = interaction.user.id;
-    for (const opt of OPTIONS) {
-      poll.buckets[opt.key].delete(userId);
-    }
 
     if (interaction.isStringSelectMenu() && interaction.customId === 'select_class') {
+      for (const opt of OPTIONS) {
+        poll.buckets[opt.key].delete(userId);
+      }
       const chosenKey = interaction.values[0];
       if (poll.buckets[chosenKey]) {
         poll.buckets[chosenKey].add(userId);
       }
+
+      await interaction.update({
+        embeds: [buildPollEmbed(poll, interaction.guild)],
+      });
+      return;
     }
 
-    await interaction.update({
-      embeds: [buildPollEmbed(poll, interaction.guild)],
-    });
+    if (interaction.isButton() && interaction.customId === 'clear_vote') {
+      for (const opt of OPTIONS) {
+        poll.buckets[opt.key].delete(userId);
+      }
+
+      await interaction.update({
+        embeds: [buildPollEmbed(poll, interaction.guild)],
+      });
+    }
   }
 });
 
