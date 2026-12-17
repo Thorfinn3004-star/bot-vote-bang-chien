@@ -12,6 +12,8 @@ const {
   Events,
 } = require('discord.js');
 
+const EMOJI_CONFIG = require('./emojis');
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -40,6 +42,40 @@ const MINUTES_CHOICES = ['00', '15', '30', '45'];
 
 const polls = new Map();
 const timePickers = new Map();
+
+function resolveOptionEmoji(guild, opt) {
+  const cfg = EMOJI_CONFIG[opt.key];
+  const fallbackEmoji = (cfg && cfg.fallback) || opt.emoji || '⚔️';
+
+  // 1. Ưu tiên ID Application Emoji cấu hình trong emojis.js (hoạt động xuyên suốt mọi server)
+  if (cfg && cfg.id) {
+    const emojiName = cfg.name || opt.key;
+    return {
+      id: cfg.id,
+      mention: `<:${emojiName}:${cfg.id}>`,
+    };
+  }
+
+  // 2. Nếu không cấu hình ID thì tìm theo tên trong guild hoặc cache của bot
+  const targetName = cfg && cfg.name ? cfg.name : null;
+  if (targetName) {
+    const custom =
+      guild?.emojis.cache.find((e) => e.name === targetName) ||
+      client.emojis.cache.find((e) => e.name === targetName);
+    if (custom) {
+      return {
+        id: custom.id,
+        mention: custom.toString(),
+      };
+    }
+  }
+
+  // 3. Dự phòng về emoji chuẩn nếu thiếu ID hoặc không tìm thấy emoji custom
+  return {
+    id: fallbackEmoji,
+    mention: fallbackEmoji,
+  };
+}
 
 function isAdmin(member) {
   if (!member) return false;
@@ -188,13 +224,14 @@ function buildPickerComponents(session) {
   ];
 }
 
-function buildPollEmbed(poll) {
+function buildPollEmbed(poll, guild = null) {
   const endUnix = Math.floor(poll.endsAt / 1000);
   const statusText = poll.closed
     ? '🔒 **Đã chốt sổ vote!**'
     : `⏰ Hết hạn: <t:${endUnix}:R> (<t:${endUnix}:f>)`;
 
   const fields = OPTIONS.map((opt) => {
+    const icon = resolveOptionEmoji(guild, opt);
     const users = poll.buckets[opt.key];
     const listText =
       users && users.size > 0
@@ -202,7 +239,7 @@ function buildPollEmbed(poll) {
         : '*Chưa có*';
 
     return {
-      name: `${opt.emoji} ${opt.label} (${users ? users.size : 0})`,
+      name: `${icon.mention} ${opt.label} (${users ? users.size : 0})`,
       value: listText,
       inline: true,
     };
@@ -218,17 +255,20 @@ function buildPollEmbed(poll) {
     .setTimestamp();
 }
 
-function buildPollComponents(disabled = false) {
+function buildPollComponents(disabled = false, guild = null) {
   const selectMenu = new StringSelectMenuBuilder()
     .setCustomId('select_class')
     .setPlaceholder(disabled ? 'Bảng vote đã đóng' : '⚔️ Chọn môn phái tham gia bang chiến...')
     .setDisabled(disabled)
     .addOptions(
-      OPTIONS.map((opt) => ({
-        label: opt.label,
-        value: opt.key,
-        emoji: opt.emoji,
-      }))
+      OPTIONS.map((opt) => {
+        const icon = resolveOptionEmoji(guild, opt);
+        return {
+          label: opt.label,
+          value: opt.key,
+          emoji: icon.id,
+        };
+      })
     );
 
   const clearBtn = new ButtonBuilder()
@@ -264,10 +304,11 @@ async function closePoll(poll) {
 
   try {
     const channel = await client.channels.fetch(poll.channelId);
+    const guild = channel?.guild || null;
     const msg = await channel.messages.fetch(poll.messageId);
     await msg.edit({
-      embeds: [buildPollEmbed(poll)],
-      components: buildPollComponents(true),
+      embeds: [buildPollEmbed(poll, guild)],
+      components: buildPollComponents(true, guild),
     });
   } catch (err) {
     console.error('Lỗi khi chốt vote:', err);
@@ -435,13 +476,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
           const sentPollMsg = await interaction.channel.send({
             embeds: [tempEmbed],
-            components: buildPollComponents(false),
+            components: buildPollComponents(false, interaction.guild),
           });
 
           poll.messageId = sentPollMsg.id;
           polls.set(sentPollMsg.id, poll);
 
-          await sentPollMsg.edit({ embeds: [buildPollEmbed(poll)] });
+          await sentPollMsg.edit({ embeds: [buildPollEmbed(poll, interaction.guild)] });
           scheduleClose(poll);
           return;
         }
@@ -460,8 +501,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
           scheduleClose(poll);
 
           const targetChannel = await client.channels.fetch(poll.channelId);
+          const targetGuild = targetChannel?.guild || null;
           const pollMsg = await targetChannel.messages.fetch(poll.messageId);
-          await pollMsg.edit({ embeds: [buildPollEmbed(poll)] });
+          await pollMsg.edit({ embeds: [buildPollEmbed(poll, targetGuild)] });
 
           const endUnix = Math.floor(chosenTs / 1000);
           await interaction.update({
@@ -498,7 +540,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     await interaction.update({
-      embeds: [buildPollEmbed(poll)],
+      embeds: [buildPollEmbed(poll, interaction.guild)],
     });
   }
 });
