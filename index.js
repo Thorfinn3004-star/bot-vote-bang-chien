@@ -13,8 +13,6 @@ const {
   Events,
 } = require('discord.js');
 
-const EMOJI_CONFIG = require('./emojis');
-
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -87,7 +85,7 @@ const OPTIONS = [
   { key: 'khong_tham_gia', label: 'Không tham gia', emoji: '🚫' },
 ];
 
-const MINUTES_CHOICES = ['00','05','10','15','20','25','30','35','40', '45', '50', '55'];
+const MINUTES_CHOICES = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'];
 
 const polls = new Map();
 const timePickers = new Map();
@@ -96,7 +94,7 @@ function resolveOptionEmoji(guild, opt) {
   const cfg = EMOJI_CONFIG[opt.key];
   const fallbackEmoji = (cfg && cfg.fallback) || opt.emoji || '⚔️';
 
-  // 1. Ưu tiên ID Application Emoji cấu hình trong emojis.js (hoạt động xuyên suốt mọi server)
+  // 1. Ưu tiên ID Application Emoji cấu hình trong EMOJI_CONFIG
   if (cfg && cfg.id) {
     const emojiName = cfg.name || opt.key;
     return {
@@ -373,7 +371,6 @@ client.once(Events.ClientReady, () => {
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;
 
-  // 1. Tạo vote: mở bảng chọn thời gian ngay tại kênh
   if (message.content.startsWith('!taovote')) {
     if (!isAdmin(message.member)) {
       return message.reply('❌ Chỉ Admin mới có quyền tạo bảng vote.');
@@ -402,7 +399,6 @@ client.on(Events.MessageCreate, async (message) => {
     return;
   }
 
-  // 2. Sửa giờ: gửi bảng chọn thời gian qua tin nhắn riêng (DM) cho Admin
   if (message.content.startsWith('!suagio')) {
     if (!isAdmin(message.member)) {
       return message.reply('❌ Chỉ Admin mới có quyền sửa thời gian vote.');
