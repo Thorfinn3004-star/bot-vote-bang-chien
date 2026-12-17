@@ -325,6 +325,12 @@ client.once(Events.ClientReady, () => {
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !message.guild) return;
 
+  if (message.content === '!testemoji') {
+    const EMOJI_CONFIG = require('./emojis');
+    const testItem = EMOJI_CONFIG.toai_mong;
+    return message.channel.send(`Test: <:1toaimong:${testItem.id}> | ID: ${testItem.id}`);
+  }
+
   // 1. Tạo vote: mở bảng chọn thời gian ngay tại kênh
   if (message.content.startsWith('!taovote')) {
     if (!isAdmin(message.member)) {
