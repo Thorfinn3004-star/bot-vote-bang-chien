@@ -2,7 +2,6 @@ require('dotenv').config();
 const {
   Client,
   GatewayIntentBits,
-  Partials,
   EmbedBuilder,
   ActionRowBuilder,
   StringSelectMenuBuilder,
@@ -19,14 +18,9 @@ const {
   Routes,
 } = require('discord.js');
 
+// Đã bỏ GuildMessages, MessageContent và DirectMessages để bot không phải xử lý tin nhắn chat thường
 const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-    GatewayIntentBits.DirectMessages,
-  ],
-  partials: [Partials.Channel],
+  intents: [GatewayIntentBits.Guilds],
 });
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
@@ -95,39 +89,41 @@ const MINUTES_CHOICES = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '
 
 const polls = new Map();
 const timePickers = new Map();
+const pollUpdateTimers = new Map();
+const resolvedEmojiCache = new Map(); // Cache sẵn emoji theo guildId hoặc 'global'
 
 function resolveOptionEmoji(guild, opt) {
+  const cacheKey = `${guild?.id || 'global'}:${opt.key}`;
+  if (resolvedEmojiCache.has(cacheKey)) {
+    return resolvedEmojiCache.get(cacheKey);
+  }
+
   const cfg = EMOJI_CONFIG[opt.key];
   const fallbackEmoji = (cfg && cfg.fallback) || opt.emoji || '⚔️';
+  let result;
 
-  // 1. Ưu tiên ID Application Emoji cấu hình trong EMOJI_CONFIG
   if (cfg && cfg.id) {
     const emojiName = cfg.name || opt.key;
-    return {
+    result = {
       id: cfg.id,
       mention: `<:${emojiName}:${cfg.id}>`,
     };
-  }
-
-  // 2. Nếu không cấu hình ID thì tìm theo tên trong guild hoặc cache của bot
-  const targetName = cfg && cfg.name ? cfg.name : null;
-  if (targetName) {
+  } else if (cfg && cfg.name) {
     const custom =
-      guild?.emojis.cache.find((e) => e.name === targetName) ||
-      client.emojis.cache.find((e) => e.name === targetName);
-    if (custom) {
-      return {
-        id: custom.id,
-        mention: custom.toString(),
-      };
-    }
+      guild?.emojis.cache.find((e) => e.name === cfg.name) ||
+      client.emojis.cache.find((e) => e.name === cfg.name);
+    result = custom
+      ? { id: custom.id, mention: custom.toString() }
+      : { id: fallbackEmoji, mention: fallbackEmoji };
+  } else {
+    result = {
+      id: fallbackEmoji,
+      mention: fallbackEmoji,
+    };
   }
 
-  // 3. Dự phòng về emoji chuẩn nếu thiếu ID hoặc không tìm thấy emoji custom
-  return {
-    id: fallbackEmoji,
-    mention: fallbackEmoji,
-  };
+  resolvedEmojiCache.set(cacheKey, result);
+  return result;
 }
 
 function isAdmin(member) {
@@ -413,6 +409,32 @@ function buildPollComponents(disabled = false, guild = null) {
   ];
 }
 
+// Gom đợt cập nhật bảng vote (mỗi 2 giây tối đa 1 lần) để giảm tải CPU & tránh Rate Limit
+function schedulePollUpdate(poll, guild, delayMs = 2000) {
+  if (pollUpdateTimers.has(poll.messageId)) return;
+
+  const timer = setTimeout(async () => {
+    pollUpdateTimers.delete(poll.messageId);
+    if (poll.closed) return;
+
+    try {
+      const channel =
+        client.channels.cache.get(poll.channelId) ||
+        (await client.channels.fetch(poll.channelId));
+      const msg =
+        channel.messages.cache.get(poll.messageId) ||
+        (await channel.messages.fetch(poll.messageId));
+      await msg.edit({
+        embeds: buildPollEmbeds(poll, guild),
+      });
+    } catch (err) {
+      console.error('Lỗi cập nhật bảng vote:', err);
+    }
+  }, delayMs);
+
+  pollUpdateTimers.set(poll.messageId, timer);
+}
+
 function scheduleClose(poll) {
   if (poll.timer) clearTimeout(poll.timer);
 
@@ -430,7 +452,13 @@ function scheduleClose(poll) {
 async function closePoll(poll) {
   if (poll.closed) return;
   poll.closed = true;
+
   if (poll.timer) clearTimeout(poll.timer);
+  const pendingUpdate = pollUpdateTimers.get(poll.messageId);
+  if (pendingUpdate) {
+    clearTimeout(pendingUpdate);
+    pollUpdateTimers.delete(poll.messageId);
+  }
 
   try {
     const channel = await client.channels.fetch(poll.channelId);
@@ -490,90 +518,6 @@ async function registerSlashCommands() {
 client.once(Events.ClientReady, async () => {
   console.log(`Bot đã sẵn sàng: ${client.user.tag}`);
   await registerSlashCommands();
-});
-
-client.on(Events.MessageCreate, async (message) => {
-  if (message.author.bot || !message.guild) return;
-
-  if (message.content.startsWith('!taovote')) {
-    if (!isAdmin(message.member)) {
-      return message.reply('❌ Chỉ Admin mới có quyền tạo bảng vote.');
-    }
-
-    const title = message.content.slice(8).trim() || 'Thương Thành';
-    const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
-
-    const session = {
-      mode: 'create',
-      ownerId: message.author.id,
-      channelId: message.channel.id,
-      title,
-      targetPollId: null,
-      dateStr: defaultParts.dateStr,
-      hourStr: defaultParts.hourStr,
-      minuteStr: defaultParts.minuteStr,
-    };
-
-    const pickerMsg = await message.channel.send({
-      embeds: [buildPickerEmbed(session)],
-      components: buildPickerComponents(session),
-    });
-
-    timePickers.set(pickerMsg.id, session);
-    return;
-  }
-
-  if (message.content.startsWith('!suagio')) {
-    if (!isAdmin(message.member)) {
-      return message.reply('❌ Chỉ Admin mới có quyền sửa thời gian vote.');
-    }
-
-    let targetId = message.content.slice(7).trim().split(/\s+/)[0];
-    if (!targetId && message.reference?.messageId) {
-      targetId = message.reference.messageId;
-    }
-
-    const poll = polls.get(targetId);
-    if (!poll) {
-      return message.reply('⚠️ Hãy gõ `!suagio <ID_bảng_vote>` hoặc reply vào bảng vote rồi gõ `!suagio`.');
-    }
-    if (poll.closed) {
-      return message.reply('⚠️ Bảng vote này đã chốt sổ rồi.');
-    }
-
-    const currentParts = timestampToVnParts(poll.endsAt);
-
-    const session = {
-      mode: 'edit',
-      ownerId: message.author.id,
-      channelId: poll.channelId,
-      title: poll.title,
-      targetPollId: poll.messageId,
-      dateStr: currentParts.dateStr,
-      hourStr: currentParts.hourStr,
-      minuteStr: currentParts.minuteStr,
-    };
-
-    try {
-      const dmMsg = await message.author.send({
-        content: `📩 Bạn đang chỉnh thời gian / tiêu đề cho bảng vote **${poll.title}** trên server **${message.guild.name}**:`,
-        embeds: [buildPickerEmbed(session)],
-        components: buildPickerComponents(session),
-      });
-
-      timePickers.set(dmMsg.id, session);
-      await message.delete().catch(() => {});
-
-      const notice = await message.channel.send(
-        `📩 <@${message.author.id}> đã gửi bảng chọn thời gian qua tin nhắn riêng (DM).`
-      );
-      setTimeout(() => notice.delete().catch(() => {}), 5000);
-    } catch (err) {
-      return message.reply(
-        '⚠️ Không thể gửi tin nhắn riêng (DM) cho bạn. Hãy bật **Direct Messages** trong cài đặt riêng tư của Discord.'
-      );
-    }
-  }
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -879,9 +823,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
         poll.buckets[chosenKey].add(userId);
       }
 
-      await interaction.update({
-        embeds: buildPollEmbeds(poll, interaction.guild),
+      const chosenLabel = OPTIONS.find((o) => o.key === chosenKey)?.label || chosenKey;
+      await interaction.reply({
+        content: `✅ Đã ghi nhận bạn chọn **${chosenLabel}**! Bảng vote sẽ tự cập nhật sau vài giây.`,
+        flags: MessageFlags.Ephemeral,
       });
+
+      schedulePollUpdate(poll, interaction.guild, 2000);
       return;
     }
 
@@ -890,9 +838,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
         poll.buckets[opt.key].delete(userId);
       }
 
-      await interaction.update({
-        embeds: buildPollEmbeds(poll, interaction.guild),
+      await interaction.reply({
+        content: '❎ Đã hủy phiếu vote của bạn!',
+        flags: MessageFlags.Ephemeral,
       });
+
+      schedulePollUpdate(poll, interaction.guild, 2000);
     }
   }
 });
