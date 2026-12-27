@@ -283,35 +283,104 @@ function buildPickerComponents(session) {
   ];
 }
 
-function buildPollEmbed(poll, guild = null) {
+function splitMentionsIntoChunks(userIds, maxLen = 1000) {
+  if (!userIds || userIds.length === 0) return ['*Chưa có*'];
+
+  const chunks = [];
+  let current = '';
+
+  for (const id of userIds) {
+    const token = `<@${id}>`;
+    const candidate = current ? `${current}, ${token}` : token;
+    if (candidate.length > maxLen) {
+      if (current) chunks.push(current);
+      current = token;
+    } else {
+      current = candidate;
+    }
+  }
+
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+function buildPollEmbeds(poll, guild = null, optionsPerEmbed = 3) {
   const endUnix = Math.floor(poll.endsAt / 1000);
   const statusText = poll.closed
     ? '🔒 **Đã chốt sổ vote!**'
     : `⏰ Hết hạn: <t:${endUnix}:R> (<t:${endUnix}:f>)`;
 
-  const fields = OPTIONS.map((opt) => {
-    const icon = resolveOptionEmoji(guild, opt);
-    const users = poll.buckets[opt.key];
-    const listText =
-      users && users.size > 0
-        ? [...users].map((id) => `<@${id}>`).join(', ')
-        : '*Chưa có*';
+  const color = poll.closed ? 0x7f8c8d : 0xe74c3c;
+  const totalVotes = OPTIONS.reduce(
+    (sum, opt) => sum + (poll.buckets[opt.key]?.size || 0),
+    0
+  );
 
-    return {
-      name: `${icon.mention} ${opt.label} (${users ? users.size : 0})`,
-      value: listText,
-      inline: true,
-    };
-  });
-
-  return new EmbedBuilder()
-    .setColor(poll.closed ? 0x7f8c8d : 0xe74c3c)
+  const embeds = [];
+  let currentEmbed = new EmbedBuilder()
+    .setColor(color)
     .setTitle(`⚔️ BANG CHIẾN: ${poll.title}`)
     .setDescription(
       `${statusText}\n*ID bảng vote: \`${poll.messageId}\`*\nChọn môn phái của bạn trong menu bên dưới.`
-    )
-    .addFields(fields)
+    );
+
+  let currentChars =
+    (currentEmbed.data.title?.length || 0) +
+    (currentEmbed.data.description?.length || 0);
+  let optionsInCurrentEmbed = 0;
+
+  for (const opt of OPTIONS) {
+    const icon = resolveOptionEmoji(guild, opt);
+    const users = poll.buckets[opt.key] ? [...poll.buckets[opt.key]] : [];
+    const chunks = splitMentionsIntoChunks(users, 1000);
+
+    const optFields = chunks.map((chunkText, idx) => ({
+      name:
+        idx === 0
+          ? `${icon.mention} ${opt.label} (${users.length})`
+          : `${icon.mention} ${opt.label} (tt)`,
+      value: chunkText,
+      inline: true,
+    }));
+
+    const optFieldChars = optFields.reduce(
+      (sum, f) => sum + f.name.length + f.value.length,
+      0
+    );
+
+    const wouldExceedFields =
+      (currentEmbed.data.fields?.length || 0) + optFields.length > 25;
+    const wouldExceedChars = currentChars + optFieldChars > 5500;
+    const wouldExceedGroup =
+      optionsInCurrentEmbed > 0 && optionsInCurrentEmbed >= optionsPerEmbed;
+
+    if (
+      (wouldExceedFields || wouldExceedChars || wouldExceedGroup) &&
+      embeds.length < 9
+    ) {
+      embeds.push(currentEmbed);
+      currentEmbed = new EmbedBuilder().setColor(color);
+      currentChars = 0;
+      optionsInCurrentEmbed = 0;
+    }
+
+    for (const field of optFields) {
+      if ((currentEmbed.data.fields?.length || 0) < 25) {
+        currentEmbed.addFields(field);
+        currentChars += field.name.length + field.value.length;
+      }
+    }
+    optionsInCurrentEmbed += 1;
+  }
+
+  embeds.push(currentEmbed);
+
+  const lastEmbed = embeds[embeds.length - 1];
+  lastEmbed
+    .setFooter({ text: `Tổng lượt vote: ${totalVotes}` })
     .setTimestamp();
+
+  return embeds;
 }
 
 function buildPollComponents(disabled = false, guild = null) {
@@ -368,7 +437,7 @@ async function closePoll(poll) {
     const guild = channel?.guild || null;
     const msg = await channel.messages.fetch(poll.messageId);
     await msg.edit({
-      embeds: [buildPollEmbed(poll, guild)],
+      embeds: buildPollEmbeds(poll, guild),
       components: buildPollComponents(true, guild),
     });
   } catch (err) {
@@ -487,7 +556,7 @@ client.on(Events.MessageCreate, async (message) => {
 
     try {
       const dmMsg = await message.author.send({
-        content: `📩 Bạn đang chỉnh thời gian cho bảng vote **${poll.title}** trên server **${message.guild.name}**:`,
+        content: `📩 Bạn đang chỉnh thời gian / tiêu đề cho bảng vote **${poll.title}** trên server **${message.guild.name}**:`,
         embeds: [buildPickerEmbed(session)],
         components: buildPickerComponents(session),
       });
@@ -753,7 +822,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           poll.messageId = sentPollMsg.id;
           polls.set(sentPollMsg.id, poll);
 
-          await sentPollMsg.edit({ embeds: [buildPollEmbed(poll, interaction.guild)] });
+          await sentPollMsg.edit({ embeds: buildPollEmbeds(poll, interaction.guild) });
           scheduleClose(poll);
           return;
         }
@@ -775,7 +844,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           const targetChannel = await client.channels.fetch(poll.channelId);
           const targetGuild = targetChannel?.guild || null;
           const pollMsg = await targetChannel.messages.fetch(poll.messageId);
-          await pollMsg.edit({ embeds: [buildPollEmbed(poll, targetGuild)] });
+          await pollMsg.edit({ embeds: buildPollEmbeds(poll, targetGuild) });
 
           const endUnix = Math.floor(chosenTs / 1000);
           await interaction.update({
@@ -811,7 +880,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       await interaction.update({
-        embeds: [buildPollEmbed(poll, interaction.guild)],
+        embeds: buildPollEmbeds(poll, interaction.guild),
       });
       return;
     }
@@ -822,7 +891,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       await interaction.update({
-        embeds: [buildPollEmbed(poll, interaction.guild)],
+        embeds: buildPollEmbeds(poll, interaction.guild),
       });
     }
   }
