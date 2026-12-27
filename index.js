@@ -376,7 +376,7 @@ client.on(Events.MessageCreate, async (message) => {
       return message.reply('❌ Chỉ Admin mới có quyền tạo bảng vote.');
     }
 
-    const title = message.content.slice(8).trim() || 'Bang Chiến';
+    const title = message.content.slice(8).trim() || 'Thương Thành';
     const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
 
     const session = {
