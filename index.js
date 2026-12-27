@@ -11,6 +11,12 @@ const {
   PermissionsBitField,
   MessageFlags,
   Events,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  SlashCommandBuilder,
+  REST,
+  Routes,
 } = require('discord.js');
 
 const client = new Client({
@@ -194,7 +200,7 @@ function timestampToVnParts(ts) {
 function buildPickerEmbed(session) {
   const targetTs = vnDateTimeToTimestamp(session.dateStr, session.hourStr, session.minuteStr);
   const endUnix = Math.floor(targetTs / 1000);
-  const modeLabel = session.mode === 'create' ? 'TẠO BẢNG VOTE MỚI' : 'SỬA THỜI GIAN KẾT THÚC';
+  const modeLabel = session.mode === 'create' ? 'TẠO BẢNG VOTE MỚI' : 'SỬA THỜI GIAN & TIÊU ĐỀ';
   const extraInfo =
     session.mode === 'edit' ? `\nID bảng vote: \`${session.targetPollId}\`` : '';
 
@@ -203,8 +209,8 @@ function buildPickerEmbed(session) {
     .setTitle(`📅 ${modeLabel}`)
     .setDescription(
       `Tiêu đề: **${session.title}**${extraInfo}\n` +
-      `Chọn **Ngày**, **Giờ**, **Phút** ở các menu bên dưới rồi bấm **Xác nhận**.\n\n` +
-      `🕒 Thời gian kết thúc dự kiến: **<t:${endUnix}:f>** (<t:${endUnix}:R>)`
+        `Chọn **Ngày**, **Giờ**, **Phút** ở các menu bên dưới (hoặc bấm **Sửa tiêu đề**), rồi bấm **Xác nhận**.\n\n` +
+        `🕒 Thời gian kết thúc dự kiến: **<t:${endUnix}:f>** (<t:${endUnix}:R>)`
     );
 }
 
@@ -251,6 +257,12 @@ function buildPickerComponents(session) {
       }))
     );
 
+  const titleBtn = new ButtonBuilder()
+    .setCustomId('picker_edit_title')
+    .setLabel('Sửa tiêu đề')
+    .setStyle(ButtonStyle.Primary)
+    .setEmoji('✏️');
+
   const confirmBtn = new ButtonBuilder()
     .setCustomId('picker_confirm')
     .setLabel('Xác nhận')
@@ -267,7 +279,7 @@ function buildPickerComponents(session) {
     new ActionRowBuilder().addComponents(dateMenu),
     new ActionRowBuilder().addComponents(hourMenu),
     new ActionRowBuilder().addComponents(minuteMenu),
-    new ActionRowBuilder().addComponents(confirmBtn, cancelBtn),
+    new ActionRowBuilder().addComponents(titleBtn, confirmBtn, cancelBtn),
   ];
 }
 
@@ -364,8 +376,51 @@ async function closePoll(poll) {
   }
 }
 
-client.once(Events.ClientReady, () => {
+const slashCommands = [
+  new SlashCommandBuilder()
+    .setName('taovote')
+    .setDescription('Tạo bảng vote điểm danh Bang Chiến mới')
+    .addStringOption((opt) =>
+      opt
+        .setName('tieude')
+        .setDescription('Tiêu đề bảng vote (mặc định: Thương Thành)')
+        .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName('suagio')
+    .setDescription('Sửa thời gian hoặc tiêu đề bảng vote Bang Chiến')
+    .addStringOption((opt) =>
+      opt
+        .setName('id')
+        .setDescription('ID tin nhắn bảng vote cần sửa')
+        .setRequired(true)
+    ),
+].map((cmd) => cmd.toJSON());
+
+async function registerSlashCommands() {
+  const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+  try {
+    console.log('Đang đăng ký slash commands (/) ...');
+    const guildId = (process.env.GUILD_ID || '').trim();
+    if (guildId) {
+      await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
+        body: slashCommands,
+      });
+      console.log(`✅ Đã đăng ký slash commands cho server ${guildId}!`);
+    } else {
+      await rest.put(Routes.applicationCommands(client.user.id), {
+        body: slashCommands,
+      });
+      console.log('✅ Đã đăng ký slash commands toàn cục!');
+    }
+  } catch (err) {
+    console.error('Lỗi đăng ký slash commands:', err);
+  }
+}
+
+client.once(Events.ClientReady, async () => {
   console.log(`Bot đã sẵn sàng: ${client.user.tag}`);
+  await registerSlashCommands();
 });
 
 client.on(Events.MessageCreate, async (message) => {
@@ -376,7 +431,7 @@ client.on(Events.MessageCreate, async (message) => {
       return message.reply('❌ Chỉ Admin mới có quyền tạo bảng vote.');
     }
 
-    const title = message.content.slice(8).trim() || 'Vote Bang Chiến';
+    const title = message.content.slice(8).trim() || 'Thương Thành';
     const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
 
     const session = {
@@ -453,8 +508,156 @@ client.on(Events.MessageCreate, async (message) => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (timePickers.has(interaction.message.id)) {
-    const session = timePickers.get(interaction.message.id);
+  // 1. Slash Commands (/taovote, /suagio)
+  if (interaction.isChatInputCommand()) {
+    if (!isAdmin(interaction.member)) {
+      return interaction.reply({
+        content: '❌ Chỉ Admin mới có quyền dùng lệnh này.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (interaction.commandName === 'taovote') {
+      const title = interaction.options.getString('tieude')?.trim() || 'Thương Thành';
+      const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
+
+      const session = {
+        mode: 'create',
+        ownerId: interaction.user.id,
+        channelId: interaction.channel.id,
+        title,
+        targetPollId: null,
+        dateStr: defaultParts.dateStr,
+        hourStr: defaultParts.hourStr,
+        minuteStr: defaultParts.minuteStr,
+      };
+
+      const reply = await interaction.reply({
+        embeds: [buildPickerEmbed(session)],
+        components: buildPickerComponents(session),
+        withResponse: true,
+      });
+
+      const pickerMsgId = reply.resource?.message?.id || (await interaction.fetchReply()).id;
+      timePickers.set(pickerMsgId, session);
+      return;
+    }
+
+    if (interaction.commandName === 'suagio') {
+      const targetId = interaction.options.getString('id').trim();
+      const poll = polls.get(targetId);
+
+      if (!poll) {
+        return interaction.reply({
+          content: '⚠️ Không tìm thấy bảng vote với ID này.',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      if (poll.closed) {
+        return interaction.reply({
+          content: '⚠️ Bảng vote này đã chốt sổ rồi.',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      const currentParts = timestampToVnParts(poll.endsAt);
+      const session = {
+        mode: 'edit',
+        ownerId: interaction.user.id,
+        channelId: poll.channelId,
+        title: poll.title,
+        targetPollId: poll.messageId,
+        dateStr: currentParts.dateStr,
+        hourStr: currentParts.hourStr,
+        minuteStr: currentParts.minuteStr,
+      };
+
+      try {
+        const dmMsg = await interaction.user.send({
+          content: `📩 Bạn đang chỉnh thời gian / tiêu đề cho bảng vote **${poll.title}** trên server **${interaction.guild.name}**:`,
+          embeds: [buildPickerEmbed(session)],
+          components: buildPickerComponents(session),
+        });
+
+        timePickers.set(dmMsg.id, session);
+        return interaction.reply({
+          content: '📩 Đã gửi bảng chọn thời gian & tiêu đề qua tin nhắn riêng (DM).',
+          flags: MessageFlags.Ephemeral,
+        });
+      } catch (err) {
+        return interaction.reply({
+          content: '⚠️ Không thể gửi DM cho bạn. Hãy bật **Direct Messages** trong cài đặt Discord.',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+    }
+    return;
+  }
+
+  // 2. Modal submit sửa tiêu đề
+  if (interaction.isModalSubmit() && interaction.customId.startsWith('picker_title_modal:')) {
+    const parts = interaction.customId.split(':');
+    const pickerMsgId = parts[1];
+    const channelId = parts[2];
+    const session = timePickers.get(pickerMsgId);
+
+    if (!session) {
+      return interaction.reply({
+        content: '⚠️ Phiên chọn thời gian đã hết hạn.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (interaction.user.id !== session.ownerId) {
+      return interaction.reply({
+        content: '❌ Chỉ người mở bảng chọn này mới được sửa tiêu đề.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    const newTitle = interaction.fields.getTextInputValue('title_input').trim();
+    if (!newTitle) {
+      return interaction.reply({
+        content: '⚠️ Tiêu đề không được để trống.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    session.title = newTitle;
+
+    try {
+      let targetMsg = interaction.message;
+      if (!targetMsg && channelId) {
+        const ch = await client.channels.fetch(channelId);
+        targetMsg = await ch.messages.fetch(pickerMsgId);
+      }
+
+      if (targetMsg) {
+        await targetMsg.edit({
+          embeds: [buildPickerEmbed(session)],
+          components: buildPickerComponents(session),
+        });
+      }
+
+      return interaction.reply({
+        content: `✅ Đã đổi tiêu đề thành: **${newTitle}**`,
+        flags: MessageFlags.Ephemeral,
+      });
+    } catch (err) {
+      console.error('Lỗi cập nhật tiêu đề:', err);
+      return interaction.reply({
+        content: '⚠️ Đã lưu tiêu đề mới nhưng không cập nhật được giao diện bảng chọn.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+  }
+
+  // 3. Component interactions (Select Menu & Button)
+  const msgId = interaction.message?.id;
+  if (!msgId) return;
+
+  if (timePickers.has(msgId)) {
+    const session = timePickers.get(msgId);
 
     if (interaction.user.id !== session.ownerId) {
       return interaction.reply({
@@ -477,8 +680,28 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     if (interaction.isButton()) {
+      if (interaction.customId === 'picker_edit_title') {
+        const chId = interaction.channel?.id || session.channelId || '';
+        const modal = new ModalBuilder()
+          .setCustomId(`picker_title_modal:${msgId}:${chId}`)
+          .setTitle('Nhập tiêu đề Bang Chiến');
+
+        const titleInput = new TextInputBuilder()
+          .setCustomId('title_input')
+          .setLabel('Tiêu đề bảng vote')
+          .setStyle(TextInputStyle.Short)
+          .setPlaceholder('VD: Bang Chiến Thương Thành tối CN')
+          .setValue(session.title)
+          .setMaxLength(100)
+          .setRequired(true);
+
+        modal.addComponents(new ActionRowBuilder().addComponents(titleInput));
+        await interaction.showModal(modal);
+        return;
+      }
+
       if (interaction.customId === 'picker_cancel') {
-        timePickers.delete(interaction.message.id);
+        timePickers.delete(msgId);
         await interaction.update({
           content: '❎ Đã hủy thao tác chọn thời gian.',
           embeds: [],
@@ -497,7 +720,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           });
         }
 
-        timePickers.delete(interaction.message.id);
+        timePickers.delete(msgId);
 
         if (session.mode === 'create') {
           const poll = {
@@ -521,7 +744,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
             components: [],
           });
 
-          const sentPollMsg = await interaction.channel.send({
+          const targetChannel = interaction.channel || (await client.channels.fetch(session.channelId));
+          const sentPollMsg = await targetChannel.send({
             embeds: [tempEmbed],
             components: buildPollComponents(false, interaction.guild),
           });
@@ -544,6 +768,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             });
           }
 
+          poll.title = session.title;
           poll.endsAt = chosenTs;
           scheduleClose(poll);
 
@@ -554,7 +779,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
           const endUnix = Math.floor(chosenTs / 1000);
           await interaction.update({
-            content: `✅ Đã cập nhật thời gian kết thúc cho **${poll.title}** thành **<t:${endUnix}:f>** (<t:${endUnix}:R>).`,
+            content: `✅ Đã cập nhật tiêu đề & thời gian kết thúc cho **${poll.title}** thành **<t:${endUnix}:f>** (<t:${endUnix}:R>).`,
             embeds: [],
             components: [],
           });
@@ -564,8 +789,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
-  if (polls.has(interaction.message.id)) {
-    const poll = polls.get(interaction.message.id);
+  if (polls.has(msgId)) {
+    const poll = polls.get(msgId);
 
     if (poll.closed || Date.now() >= poll.endsAt) {
       return interaction.reply({
