@@ -1,6 +1,4 @@
 require('dotenv').config();
-const fs = require('fs');
-const path = require('path');
 const {
   Client,
   GatewayIntentBits,
@@ -25,7 +23,6 @@ const client = new Client({
 });
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
-const DATA_FILE = path.join(__dirname, 'polls.json');
 
 const EMOJI_CONFIG = {
   toai_mong: {
@@ -93,7 +90,6 @@ const polls = new Map();
 const timePickers = new Map();
 const pollUpdateTimers = new Map();
 const resolvedEmojiCache = new Map();
-let saveTimer = null;
 
 function resolveOptionEmoji(guild, opt) {
   const cacheKey = `${guild?.id || 'global'}:${opt.key}`;
@@ -143,86 +139,6 @@ function createEmptyBuckets() {
     buckets[opt.key] = new Set();
   }
   return buckets;
-}
-
-function savePollsSnapshot() {
-  try {
-    const serialized = {};
-    for (const [messageId, poll] of polls.entries()) {
-      const bucketsObj = {};
-      for (const opt of OPTIONS) {
-        bucketsObj[opt.key] = Array.from(poll.buckets[opt.key] || []);
-      }
-
-      serialized[messageId] = {
-        messageId: poll.messageId,
-        channelId: poll.channelId,
-        title: poll.title,
-        endsAt: poll.endsAt,
-        closed: poll.closed,
-        buckets: bucketsObj,
-        userNames: Object.fromEntries(poll.userNames || new Map()),
-      };
-    }
-
-    const tempFile = `${DATA_FILE}.tmp`;
-    fs.writeFileSync(tempFile, JSON.stringify(serialized), 'utf8');
-    fs.renameSync(tempFile, DATA_FILE);
-  } catch (err) {
-    console.error('Lỗi lưu snapshot polls:', err);
-  }
-}
-
-function scheduleSaveSnapshot(delayMs = 3000) {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    savePollsSnapshot();
-  }, delayMs);
-}
-
-function loadPollsSnapshot() {
-  if (!fs.existsSync(DATA_FILE)) return;
-
-  try {
-    const raw = fs.readFileSync(DATA_FILE, 'utf8');
-    const data = JSON.parse(raw);
-
-    let restoredCount = 0;
-    for (const [messageId, saved] of Object.entries(data)) {
-      const buckets = createEmptyBuckets();
-      for (const opt of OPTIONS) {
-        const arr = saved.buckets?.[opt.key];
-        if (Array.isArray(arr)) {
-          buckets[opt.key] = new Set(arr);
-        }
-      }
-
-      const userNames = new Map(Object.entries(saved.userNames || {}));
-
-      const poll = {
-        messageId: saved.messageId,
-        channelId: saved.channelId,
-        title: saved.title,
-        endsAt: saved.endsAt,
-        closed: Boolean(saved.closed),
-        timer: null,
-        buckets,
-        userNames,
-      };
-
-      polls.set(messageId, poll);
-      restoredCount += 1;
-
-      if (!poll.closed) {
-        scheduleClose(poll);
-      }
-    }
-
-    console.log(`✅ Đã khôi phục ${restoredCount} bảng vote từ ${DATA_FILE}`);
-  } catch (err) {
-    console.error('Lỗi đọc snapshot polls:', err);
-  }
 }
 
 function getDateChoices() {
@@ -514,7 +430,6 @@ function schedulePollUpdate(poll, guild, delayMs = 2000) {
     } catch (err) {
       if (err?.code === 10003 || err?.code === 10008) {
         poll.closed = true;
-        savePollsSnapshot();
         return;
       }
       console.error('Lỗi cập nhật bảng vote:', err);
@@ -557,13 +472,11 @@ async function closePoll(poll) {
       embeds: buildPollEmbeds(poll, guild),
       components: buildPollComponents(true, guild),
     });
-    savePollsSnapshot();
   } catch (err) {
     if (err?.code === 10003 || err?.code === 10008) {
       console.warn(
         `Bỏ qua chốt sổ bảng vote ${poll.messageId}: kênh ${poll.channelId} hoặc tin nhắn không còn tồn tại.`
       );
-      savePollsSnapshot();
       return;
     }
     console.error('Lỗi khi chốt vote:', err);
@@ -614,7 +527,6 @@ async function registerSlashCommands() {
 
 client.once(Events.ClientReady, async () => {
   console.log(`Bot đã sẵn sàng: ${client.user.tag}`);
-  loadPollsSnapshot();
   await registerSlashCommands();
 });
 
@@ -861,7 +773,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
           poll.messageId = sentPollMsg.id;
           polls.set(sentPollMsg.id, poll);
-          scheduleSaveSnapshot();
 
           await sentPollMsg.edit({ embeds: buildPollEmbeds(poll, interaction.guild) });
           scheduleClose(poll);
@@ -881,7 +792,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
           poll.title = session.title;
           poll.endsAt = chosenTs;
           scheduleClose(poll);
-          scheduleSaveSnapshot();
 
           const targetChannel = await client.channels.fetch(poll.channelId);
           const targetGuild = targetChannel?.guild || null;
@@ -924,7 +834,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (poll.buckets[chosenKey]) {
         poll.buckets[chosenKey].add(userId);
       }
-      if (!poll.userNames) poll.userNames = new Map();
       poll.userNames.set(userId, displayName);
 
       const chosenLabel = OPTIONS.find((o) => o.key === chosenKey)?.label || chosenKey;
@@ -934,7 +843,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
       });
 
       schedulePollUpdate(poll, interaction.guild, 2000);
-      scheduleSaveSnapshot();
       return;
     }
 
@@ -949,7 +857,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
       });
 
       schedulePollUpdate(poll, interaction.guild, 2000);
-      scheduleSaveSnapshot();
     }
   }
 });
