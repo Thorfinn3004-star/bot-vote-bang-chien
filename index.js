@@ -1,4 +1,6 @@
 require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
 const {
   Client,
   GatewayIntentBits,
@@ -18,12 +20,12 @@ const {
   Routes,
 } = require('discord.js');
 
-// Đã bỏ GuildMessages, MessageContent và DirectMessages để bot không phải xử lý tin nhắn chat thường
 const client = new Client({
   intents: [GatewayIntentBits.Guilds],
 });
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DATA_FILE = path.join(__dirname, 'polls.json');
 
 const EMOJI_CONFIG = {
   toai_mong: {
@@ -90,7 +92,8 @@ const MINUTES_CHOICES = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '
 const polls = new Map();
 const timePickers = new Map();
 const pollUpdateTimers = new Map();
-const resolvedEmojiCache = new Map(); // Cache sẵn emoji theo guildId hoặc 'global'
+const resolvedEmojiCache = new Map();
+let saveTimer = null;
 
 function resolveOptionEmoji(guild, opt) {
   const cacheKey = `${guild?.id || 'global'}:${opt.key}`;
@@ -140,6 +143,86 @@ function createEmptyBuckets() {
     buckets[opt.key] = new Set();
   }
   return buckets;
+}
+
+function savePollsSnapshot() {
+  try {
+    const serialized = {};
+    for (const [messageId, poll] of polls.entries()) {
+      const bucketsObj = {};
+      for (const opt of OPTIONS) {
+        bucketsObj[opt.key] = Array.from(poll.buckets[opt.key] || []);
+      }
+
+      serialized[messageId] = {
+        messageId: poll.messageId,
+        channelId: poll.channelId,
+        title: poll.title,
+        endsAt: poll.endsAt,
+        closed: poll.closed,
+        buckets: bucketsObj,
+        userNames: Object.fromEntries(poll.userNames || new Map()),
+      };
+    }
+
+    const tempFile = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tempFile, JSON.stringify(serialized), 'utf8');
+    fs.renameSync(tempFile, DATA_FILE);
+  } catch (err) {
+    console.error('Lỗi lưu snapshot polls:', err);
+  }
+}
+
+function scheduleSaveSnapshot(delayMs = 3000) {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    savePollsSnapshot();
+  }, delayMs);
+}
+
+function loadPollsSnapshot() {
+  if (!fs.existsSync(DATA_FILE)) return;
+
+  try {
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    const data = JSON.parse(raw);
+
+    let restoredCount = 0;
+    for (const [messageId, saved] of Object.entries(data)) {
+      const buckets = createEmptyBuckets();
+      for (const opt of OPTIONS) {
+        const arr = saved.buckets?.[opt.key];
+        if (Array.isArray(arr)) {
+          buckets[opt.key] = new Set(arr);
+        }
+      }
+
+      const userNames = new Map(Object.entries(saved.userNames || {}));
+
+      const poll = {
+        messageId: saved.messageId,
+        channelId: saved.channelId,
+        title: saved.title,
+        endsAt: saved.endsAt,
+        closed: Boolean(saved.closed),
+        timer: null,
+        buckets,
+        userNames,
+      };
+
+      polls.set(messageId, poll);
+      restoredCount += 1;
+
+      if (!poll.closed) {
+        scheduleClose(poll);
+      }
+    }
+
+    console.log(`✅ Đã khôi phục ${restoredCount} bảng vote từ ${DATA_FILE}`);
+  } catch (err) {
+    console.error('Lỗi đọc snapshot polls:', err);
+  }
 }
 
 function getDateChoices() {
@@ -279,18 +362,20 @@ function buildPickerComponents(session) {
   ];
 }
 
-function splitMentionsIntoChunks(userIds, maxLen = 1000) {
+function splitNamesIntoChunks(userIds, userNames, maxLen = 1000) {
   if (!userIds || userIds.length === 0) return ['*Chưa có*'];
 
   const chunks = [];
   let current = '';
 
   for (const id of userIds) {
-    const token = `<@${id}>`;
-    const candidate = current ? `${current}, ${token}` : token;
+    const rawName = userNames?.get(id) || id;
+    const safeName = String(rawName).replace(/([\\*_`~|])/g, '\\$1');
+    const candidate = current ? `${current}, ${safeName}` : safeName;
+
     if (candidate.length > maxLen) {
       if (current) chunks.push(current);
-      current = token;
+      current = safeName;
     } else {
       current = candidate;
     }
@@ -328,7 +413,7 @@ function buildPollEmbeds(poll, guild = null, optionsPerEmbed = 3) {
   for (const opt of OPTIONS) {
     const icon = resolveOptionEmoji(guild, opt);
     const users = poll.buckets[opt.key] ? [...poll.buckets[opt.key]] : [];
-    const chunks = splitMentionsIntoChunks(users, 1000);
+    const chunks = splitNamesIntoChunks(users, poll.userNames, 1000);
 
     const optFields = chunks.map((chunkText, idx) => ({
       name:
@@ -409,7 +494,6 @@ function buildPollComponents(disabled = false, guild = null) {
   ];
 }
 
-// Gom đợt cập nhật bảng vote (mỗi 2 giây tối đa 1 lần) để giảm tải CPU & tránh Rate Limit
 function schedulePollUpdate(poll, guild, delayMs = 2000) {
   if (pollUpdateTimers.has(poll.messageId)) return;
 
@@ -428,6 +512,11 @@ function schedulePollUpdate(poll, guild, delayMs = 2000) {
         embeds: buildPollEmbeds(poll, guild),
       });
     } catch (err) {
+      if (err?.code === 10003 || err?.code === 10008) {
+        poll.closed = true;
+        savePollsSnapshot();
+        return;
+      }
       console.error('Lỗi cập nhật bảng vote:', err);
     }
   }, delayMs);
@@ -468,7 +557,15 @@ async function closePoll(poll) {
       embeds: buildPollEmbeds(poll, guild),
       components: buildPollComponents(true, guild),
     });
+    savePollsSnapshot();
   } catch (err) {
+    if (err?.code === 10003 || err?.code === 10008) {
+      console.warn(
+        `Bỏ qua chốt sổ bảng vote ${poll.messageId}: kênh ${poll.channelId} hoặc tin nhắn không còn tồn tại.`
+      );
+      savePollsSnapshot();
+      return;
+    }
     console.error('Lỗi khi chốt vote:', err);
   }
 }
@@ -517,11 +614,11 @@ async function registerSlashCommands() {
 
 client.once(Events.ClientReady, async () => {
   console.log(`Bot đã sẵn sàng: ${client.user.tag}`);
+  loadPollsSnapshot();
   await registerSlashCommands();
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  // 1. Slash Commands (/taovote, /suagio)
   if (interaction.isChatInputCommand()) {
     if (!isAdmin(interaction.member)) {
       return interaction.reply({
@@ -607,7 +704,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
-  // 2. Modal submit sửa tiêu đề
   if (interaction.isModalSubmit() && interaction.customId.startsWith('picker_title_modal:')) {
     const parts = interaction.customId.split(':');
     const pickerMsgId = parts[1];
@@ -665,7 +761,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
   }
 
-  // 3. Component interactions (Select Menu & Button)
   const msgId = interaction.message?.id;
   if (!msgId) return;
 
@@ -744,6 +839,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             closed: false,
             timer: null,
             buckets: createEmptyBuckets(),
+            userNames: new Map(),
           };
 
           const tempEmbed = new EmbedBuilder()
@@ -765,6 +861,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
           poll.messageId = sentPollMsg.id;
           polls.set(sentPollMsg.id, poll);
+          scheduleSaveSnapshot();
 
           await sentPollMsg.edit({ embeds: buildPollEmbeds(poll, interaction.guild) });
           scheduleClose(poll);
@@ -784,6 +881,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           poll.title = session.title;
           poll.endsAt = chosenTs;
           scheduleClose(poll);
+          scheduleSaveSnapshot();
 
           const targetChannel = await client.channels.fetch(poll.channelId);
           const targetGuild = targetChannel?.guild || null;
@@ -813,6 +911,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
 
     const userId = interaction.user.id;
+    const displayName =
+      interaction.member?.displayName ||
+      interaction.user.globalName ||
+      interaction.user.username;
 
     if (interaction.isStringSelectMenu() && interaction.customId === 'select_class') {
       for (const opt of OPTIONS) {
@@ -822,14 +924,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (poll.buckets[chosenKey]) {
         poll.buckets[chosenKey].add(userId);
       }
+      if (!poll.userNames) poll.userNames = new Map();
+      poll.userNames.set(userId, displayName);
 
       const chosenLabel = OPTIONS.find((o) => o.key === chosenKey)?.label || chosenKey;
       await interaction.reply({
-        content: `✅ Đã ghi nhận bạn chọn **${chosenLabel}**! Bảng vote sẽ tự cập nhật sau vài giây.`,
+        content: `✅ Đã ghi nhận bạn (**${displayName}**) chọn **${chosenLabel}**! Bảng vote sẽ tự cập nhật sau vài giây.`,
         flags: MessageFlags.Ephemeral,
       });
 
       schedulePollUpdate(poll, interaction.guild, 2000);
+      scheduleSaveSnapshot();
       return;
     }
 
@@ -844,6 +949,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       });
 
       schedulePollUpdate(poll, interaction.guild, 2000);
+      scheduleSaveSnapshot();
     }
   }
 });
