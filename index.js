@@ -440,16 +440,9 @@ function buildPollComponents(disabled = false, guild = null) {
     .setStyle(ButtonStyle.Secondary)
     .setDisabled(disabled);
 
-  const editTimeBtn = new ButtonBuilder()
-    .setCustomId('edit_poll_time')
-    .setLabel('Sửa giờ')
-    .setStyle(ButtonStyle.Primary)
-    .setEmoji('🕒')
-    .setDisabled(disabled);
-
   return [
     new ActionRowBuilder().addComponents(selectMenu),
-    new ActionRowBuilder().addComponents(clearBtn, editTimeBtn),
+    new ActionRowBuilder().addComponents(clearBtn),
   ];
 }
 
@@ -536,6 +529,15 @@ const slashCommands = [
         .setDescription('Tiêu đề bảng vote (mặc định: Thương Thành)')
         .setRequired(false)
     ),
+  new SlashCommandBuilder()
+    .setName('suagio')
+    .setDescription('Sửa thời gian hoặc tiêu đề bảng vote Bang Chiến')
+    .addStringOption((opt) =>
+      opt
+        .setName('id')
+        .setDescription('ID tin nhắn bảng vote cần sửa')
+        .setRequired(true)
+    ),
 ].map((cmd) => cmd.toJSON());
 
 async function registerSlashCommands() {
@@ -608,6 +610,55 @@ client.on(Events.InteractionCreate, async (interaction) => {
         const pickerMsgId = reply.resource?.message?.id || (await interaction.fetchReply()).id;
         timePickers.set(pickerMsgId, session);
         return;
+      }
+
+      if (interaction.commandName === 'suagio') {
+        const targetId = interaction.options.getString('id').trim();
+        const poll = polls.get(targetId);
+
+        if (!poll) {
+          return await safeInteractionReply(interaction, {
+            content: '⚠️ Không tìm thấy bảng vote với ID này.',
+            flags: MessageFlags.Ephemeral,
+          });
+        }
+        if (poll.closed) {
+          return await safeInteractionReply(interaction, {
+            content: '⚠️ Bảng vote này đã chốt sổ rồi.',
+            flags: MessageFlags.Ephemeral,
+          });
+        }
+
+        const currentParts = timestampToVnParts(poll.endsAt);
+        const session = {
+          mode: 'edit',
+          ownerId: interaction.user.id,
+          channelId: poll.channelId,
+          title: poll.title,
+          targetPollId: poll.messageId,
+          dateStr: currentParts.dateStr,
+          hourStr: currentParts.hourStr,
+          minuteStr: currentParts.minuteStr,
+        };
+
+        try {
+          const dmMsg = await interaction.user.send({
+            content: `📩 Bạn đang chỉnh thời gian / tiêu đề cho bảng vote **${poll.title}** trên server **${interaction.guild.name}**:`,
+            embeds: [buildPickerEmbed(session)],
+            components: buildPickerComponents(session),
+          });
+
+          timePickers.set(dmMsg.id, session);
+          return await safeInteractionReply(interaction, {
+            content: '📩 Đã gửi bảng chọn thời gian & tiêu đề qua tin nhắn riêng (DM).',
+            flags: MessageFlags.Ephemeral,
+          });
+        } catch (err) {
+          return await safeInteractionReply(interaction, {
+            content: '⚠️ Không thể gửi DM cho bạn. Hãy bật **Direct Messages** trong cài đặt Discord.',
+            flags: MessageFlags.Ephemeral,
+          });
+        }
       }
       return;
     }
@@ -853,39 +904,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
 
         schedulePollUpdate(poll, interaction.guild, 2000);
-        return;
-      }
-
-      if (interaction.isButton() && interaction.customId === 'edit_poll_time') {
-        if (!isAdmin(interaction.member)) {
-          return await safeInteractionReply(interaction, {
-            content: '❌ Chỉ Admin mới có quyền sửa giờ / tiêu đề bảng vote.',
-            flags: MessageFlags.Ephemeral,
-          });
-        }
-
-        const currentParts = timestampToVnParts(poll.endsAt);
-        const session = {
-          mode: 'edit',
-          ownerId: interaction.user.id,
-          channelId: poll.channelId,
-          title: poll.title,
-          targetPollId: poll.messageId,
-          dateStr: currentParts.dateStr,
-          hourStr: currentParts.hourStr,
-          minuteStr: currentParts.minuteStr,
-        };
-
-        const reply = await safeInteractionReply(interaction, {
-          embeds: [buildPickerEmbed(session)],
-          components: buildPickerComponents(session),
-          flags: MessageFlags.Ephemeral,
-          withResponse: true,
-        });
-        if (!reply) return;
-
-        const pickerMsgId = reply.resource?.message?.id || (await interaction.fetchReply()).id;
-        timePickers.set(pickerMsgId, session);
       }
     }
   } catch (err) {
