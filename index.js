@@ -352,7 +352,7 @@ function buildPollEmbeds(poll, guild = null, optionsPerEmbed = 3) {
   const embeds = [];
   let currentEmbed = new EmbedBuilder()
     .setColor(color)
-    .setTitle(`⚔️ BANG CHIẾN: ${poll.title}`)
+    .setTitle(`⚔️ Thương Thành: ${poll.title}`)
     .setDescription(
       `${statusText}\n*ID bảng vote: \`${poll.messageId}\`*\nChọn môn phái của bạn trong menu bên dưới.`
     );
@@ -419,7 +419,7 @@ function buildPollEmbeds(poll, guild = null, optionsPerEmbed = 3) {
 function buildPollComponents(disabled = false, guild = null) {
   const selectMenu = new StringSelectMenuBuilder()
     .setCustomId('select_class')
-    .setPlaceholder(disabled ? 'Bảng vote đã đóng' : '⚔️ Chọn môn phái tham gia bang chiến...')
+    .setPlaceholder(disabled ? 'Bảng vote đã đóng' : '⚔️ Chọn môn phái tham gia...')
     .setDisabled(disabled)
     .addOptions(
       OPTIONS.map((opt) => {
@@ -522,16 +522,16 @@ async function closePoll(poll) {
 const slashCommands = [
   new SlashCommandBuilder()
     .setName('taovote')
-    .setDescription('Tạo bảng vote điểm danh Bang Chiến mới')
+    .setDescription('Tạo bảng vote điểm danh mới')
     .addStringOption((opt) =>
       opt
         .setName('tieude')
-        .setDescription('Tiêu đề bảng vote (mặc định: Thương Thành)')
+        .setDescription('Tiêu đề bảng vote (mặc định: Bang Chiến)')
         .setRequired(false)
     ),
   new SlashCommandBuilder()
     .setName('suagio')
-    .setDescription('Sửa thời gian hoặc tiêu đề bảng vote Bang Chiến')
+    .setDescription('Sửa thời gian hoặc tiêu đề bảng vote')
     .addStringOption((opt) =>
       opt
         .setName('id')
@@ -585,7 +585,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
 
       if (interaction.commandName === 'taovote') {
-        const title = interaction.options.getString('tieude')?.trim() || 'Thương Thành';
+        const title = interaction.options.getString('tieude')?.trim() || 'Bang chiến';
         const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
 
         const session = {
@@ -751,13 +751,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
           const chId = interaction.channel?.id || session.channelId || '';
           const modal = new ModalBuilder()
             .setCustomId(`picker_title_modal:${msgId}:${chId}`)
-            .setTitle('Nhập tiêu đề Bang Chiến');
+            .setTitle('Nhập tiêu đề');
 
           const titleInput = new TextInputBuilder()
             .setCustomId('title_input')
             .setLabel('Tiêu đề bảng vote')
             .setStyle(TextInputStyle.Short)
-            .setPlaceholder('VD: Bang Chiến Thương Thành tối CN')
+            .setPlaceholder('VD: Vote bang chiến Thương Thành tối T7')
             .setValue(session.title)
             .setMaxLength(100)
             .setRequired(true);
@@ -803,7 +803,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
             const tempEmbed = new EmbedBuilder()
               .setColor(0xe74c3c)
-              .setTitle(`⚔️ BANG CHIẾN: ${poll.title}`)
+              .setTitle(`⚔️ Thương Thành: ${poll.title}`)
               .setDescription('Đang tạo bảng vote...');
 
             const updated = await safeInteractionUpdate(interaction, {
