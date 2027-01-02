@@ -541,31 +541,32 @@ client.on(Events.InteractionCreate, async (interaction) => {
       });
     }
 
-    if (interaction.commandName === 'taovote') {
-      const title = interaction.options.getString('tieude')?.trim() || 'Thương Thành';
-      const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
+if (interaction.commandName === 'taovote') {
+  const title = interaction.options.getString('tieude')?.trim() || 'Thương Thành';
+  const defaultParts = timestampToVnParts(Date.now() + 2 * 60 * 60 * 1000);
 
-      const session = {
-        mode: 'create',
-        ownerId: interaction.user.id,
-        channelId: interaction.channel.id,
-        title,
-        targetPollId: null,
-        dateStr: defaultParts.dateStr,
-        hourStr: defaultParts.hourStr,
-        minuteStr: defaultParts.minuteStr,
-      };
+  const session = {
+    mode: 'create',
+    ownerId: interaction.user.id,
+    channelId: interaction.channel.id,
+    title,
+    targetPollId: null,
+    dateStr: defaultParts.dateStr,
+    hourStr: defaultParts.hourStr,
+    minuteStr: defaultParts.minuteStr,
+  };
 
-      const reply = await interaction.reply({
-        embeds: [buildPickerEmbed(session)],
-        components: buildPickerComponents(session),
-        withResponse: true,
-      });
+  const reply = await interaction.reply({
+    embeds: [buildPickerEmbed(session)],
+    components: buildPickerComponents(session),
+    flags: MessageFlags.Ephemeral, // <-- Thêm dòng này
+    withResponse: true,
+  });
 
-      const pickerMsgId = reply.resource?.message?.id || (await interaction.fetchReply()).id;
-      timePickers.set(pickerMsgId, session);
-      return;
-    }
+  const pickerMsgId = reply.resource?.message?.id || (await interaction.fetchReply()).id;
+  timePickers.set(pickerMsgId, session);
+  return;
+}
 
     if (interaction.commandName === 'suagio') {
       const targetId = interaction.options.getString('id').trim();
