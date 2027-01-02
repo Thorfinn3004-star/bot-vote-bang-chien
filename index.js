@@ -806,11 +806,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
               .setTitle(`⚔️ BANG CHIẾN: ${poll.title}`)
               .setDescription('Đang tạo bảng vote...');
 
-            await safeInteractionUpdate(interaction, {
+            const updated = await safeInteractionUpdate(interaction, {
               content: '✅ Đã tạo bảng vote bên dưới.',
               embeds: [],
               components: [],
             });
+            if (!updated) return;
 
             const targetChannel = interaction.channel || (await client.channels.fetch(session.channelId));
             const sentPollMsg = await targetChannel.send({
