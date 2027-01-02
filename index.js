@@ -284,14 +284,16 @@ function splitNamesIntoChunks(userIds, userNames, maxLen = 1000) {
   const chunks = [];
   let current = '';
 
-  for (const id of userIds) {
+  for (let i = 0; i < userIds.length; i++) {
+    const id = userIds[i];
     const rawName = userNames?.get(id) || id;
     const safeName = String(rawName).replace(/([\\*_`~|])/g, '\\$1');
-    const candidate = current ? `${current}, ${safeName}` : safeName;
+    const line = `${i + 1}. ${safeName}`;
+    const candidate = current ? `${current}\n${line}` : line;
 
     if (candidate.length > maxLen) {
       if (current) chunks.push(current);
-      current = safeName;
+      current = line;
     } else {
       current = candidate;
     }
